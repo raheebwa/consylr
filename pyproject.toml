@@ -14,7 +14,14 @@ dependencies = []
 # re-measured. The check was unrunnable without it, which made the pin a number
 # nobody could contradict — it skips wherever the frozen model is absent, and a
 # skip is not a pass.
-dev = ["pytest>=8", "mypy>=1.11", "tokenizers>=0.20"]
+dev = ["pytest>=8", "mypy>=1.11", "tokenizers>=0.20", "consylr[einvoice]"]
+# The e-invoice engine reuses joinless's supplier-name scorers rather than
+# writing a second, subtly different normaliser. Pinned to a commit: a branch is
+# mutable, so pinning to a branch is pinning to nothing.
+einvoice = ["joinless"]
+
+[tool.uv.sources]
+joinless = { git = "https://github.com/raheebwa/joinless", rev = "5d74ae99035f26fcef92bdb8b4bb2a7fddca2e26" }
 
 [build-system]
 requires = ["hatchling"]
@@ -45,4 +52,10 @@ files = ["consylr", "tests", "tools"]
 # which is a worse trade than an untyped import.
 [[tool.mypy.overrides]]
 module = ["mlx_lm.*"]
+ignore_missing_imports = true
+
+# joinless ships no `py.typed`, so its annotations are invisible from here. The
+# one import is behind `consylr.einvoice.names`, which states its own types.
+[[tool.mypy.overrides]]
+module = ["joinless.*"]
 ignore_missing_imports = true
