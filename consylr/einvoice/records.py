@@ -19,6 +19,7 @@ from datetime import date
 from decimal import Decimal
 
 _NOT_ALNUM = re.compile(r"[^0-9A-Z]")
+_SEGMENT = re.compile(r"[0-9A-Z]+")
 _LEADING_ZEROS = re.compile(r"(?<![0-9])0+(?=[0-9])")
 
 
@@ -27,11 +28,12 @@ def ref(value: str | None) -> str:
     leading zeros on any run of digits.
 
     `INV-0042`, `inv 42` and `INV/042` are one invoice. `INV-42A` and `INV-42`
-    are not.
+    are not. Zeros are stripped per segment before the separators go, so
+    `NAL35-00432` and `nal35 432` are one invoice too.
     """
     if not value:
         return ""
-    return _LEADING_ZEROS.sub("", _NOT_ALNUM.sub("", value.upper()))
+    return "".join(_LEADING_ZEROS.sub("", s) for s in _SEGMENT.findall(value.upper()))
 
 
 def pin(value: str | None) -> str:

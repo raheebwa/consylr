@@ -222,3 +222,17 @@ def test_the_result_does_not_depend_on_input_order() -> None:
         f.cost.id: (f.status, f.invoices) for f in match(costs[::-1], invoices[::-1], SETTINGS)
     }
     assert forward == backward
+
+
+def test_a_split_summing_exactly_beats_one_inside_tolerance() -> None:
+    [f] = match(
+        [cost("c1", "1000.00")],
+        [
+            invoice("A-1", "600.00"),
+            invoice("A-2", "400.00"),
+            invoice("B-1", "700.40"),
+            invoice("B-2", "300.00"),
+        ],
+        SETTINGS,
+    )
+    assert (f.status, sorted(f.invoices)) == (Status.SUPPORTED, ["A-1", "A-2"])

@@ -243,6 +243,15 @@ def _by_split(cost: Cost, book: _Book) -> Finding | None:
     ]
     if not fits:
         return None
+
+    def gap(group: tuple[Invoice, ...]) -> Decimal:
+        return abs(sum((book.net(i) for i in group), ZERO) - cost.amount)
+
+    # A set that sums closer beats one that only fits inside the tolerance.
+    # With thirty invoices a year from one supplier, an unrelated set lands
+    # within a shilling of a bill often enough to matter.
+    closest = min(gap(g) for g in fits)
+    fits = [g for g in fits if gap(g) == closest]
     if len(fits) == 1:
         return _settle(cost, fits[0], book, f"supplier and a sum of {len(fits[0])} invoices")
     return Finding(

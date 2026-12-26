@@ -23,3 +23,7 @@ def test_zeros_inside_a_number_are_kept() -> None:
 
 def test_an_empty_reference_is_an_empty_key() -> None:
     assert records.ref(None) == "" == records.ref("")
+
+
+def test_zeros_dropped_after_a_separator_inside_a_prefix_are_one_key() -> None:
+    assert records.ref("NAL35-00432") == records.ref("nal35 432")
