@@ -39,6 +39,7 @@ addopts = "-q"
 
 [project.scripts]
 consylr = "consylr.cli:main"
+consylr-einvoice = "consylr.einvoice.cli:main"
 
 [tool.ruff]
 line-length = 100
