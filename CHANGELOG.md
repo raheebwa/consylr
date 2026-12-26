@@ -18,6 +18,21 @@ project, and the two are not the same document.
 
 ### Added
 
+- `consylr.einvoice` and the `consylr-einvoice` console script: whole-year
+  matching of a company's purchase costs to the tax authority's e-invoice
+  download, for Kenya (eTIMS) and Uganda (EFRIS), with Rwanda, Tanzania and
+  Zambia rules as data. Each cost is supported, exempt, wrong buyer, duplicate,
+  credited, missing or for review. The accepted expense total is predicted by
+  **the authority's own method**: KRA's aggregate test for Kenya, line support
+  elsewhere. Writes tax at risk, supplier request letters, a filing schedule
+  and an evidence pack that reconcile to each other. Runs inside the offline
+  guard. Supplier names are scored with joinless's `FuzzyScorer`, pinned to a
+  commit, which adds `joinless` and `rapidfuzz` as the optional `einvoice`
+  extra; the core keeps no dependencies.
+- `consylr-einvoice sealed`: the final check against real ledgers kept outside
+  any repository. It prints a digest and the miss per case, nothing from the
+  ledger, and refuses a sealed set inside a repository.
+
 - `consylr.cli` and the `consylr` console script — the project's own inference
   surface. Renders through the frozen prompt and **refuses a template whose
   digest is not the one the model was built against**; refuses an over-budget
