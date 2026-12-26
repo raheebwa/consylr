@@ -82,3 +82,17 @@ def test_a_line_validating_country_accepts_the_line_matches() -> None:
         [cost("c1", "1000"), cost("c2", "500")], [inv("A", "1000")], line, SETTINGS
     )
     assert p.accepted == Decimal(1000)
+
+
+def test_distinct_invoice_numbers_are_not_deduplicated_into_one() -> None:
+    assert authority.valid_invoices([inv("12-3", "100"), inv("1-23", "200")], BUYER) == Decimal(300)
+
+
+def test_a_credit_without_a_supplier_number_nets_its_unique_original() -> None:
+    invoices = [inv("A1", "1000"), inv("CN1", "400", credit_of="A1", sup="")]
+    assert authority.valid_invoices(invoices, BUYER) == Decimal(600)
+
+
+def test_an_exempt_category_is_found_whatever_its_casing() -> None:
+    p = authority.predict([cost("c1", "100", "Bank Charges")], [], KE, SETTINGS)
+    assert p.accepted == Decimal(100)

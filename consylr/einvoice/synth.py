@@ -410,7 +410,11 @@ class _Builder:
         elif kind == "rounding":
             inv = self.invoice(s, amount, before)
             booked = amount + Decimal(rng.choice(("0.40", "-0.30", "0.99", "-0.50")))
-            self.cost(s, booked, day, S.SUPPORTED, booked, ref_=rng.choice(("", inv.number)))
+            # The tolerance decides the match; support is never more than the
+            # invoice, so an over-booked cent is not accepted.
+            self.cost(
+                s, booked, day, S.SUPPORTED, min(booked, amount), ref_=rng.choice(("", inv.number))
+            )
         elif kind == "late":
             self.invoice(s, amount, day + timedelta(days=rng.randint(20, 50)))
             self.cost(s, amount, day, S.SUPPORTED, amount)

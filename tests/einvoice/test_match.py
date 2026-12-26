@@ -193,11 +193,11 @@ def test_a_short_invoice_supports_its_amount_and_the_rest_is_at_risk() -> None:
     )
 
 
-def test_a_rounding_difference_inside_tolerance_is_full_support() -> None:
+def test_a_rounding_difference_inside_tolerance_matches_for_what_the_invoice_says() -> None:
     assert one([cost("c1", "1000.40", ref="INV-42")], [invoice("INV-42", "1000")]) == (
         Status.SUPPORTED,
-        Decimal("1000.40"),
-        Decimal(0),
+        Decimal("1000.00"),
+        Decimal("0.40"),
     )
 
 
@@ -323,3 +323,110 @@ def test_an_unknown_basis_is_refused() -> None:
 
     with pytest.raises(ValueError, match="basis"):
         Settings(buyer_pin=BUYER, basis="half")
+
+
+def test_two_costs_sharing_an_id_are_both_judged() -> None:
+    findings = match(
+        [cost("JV1", "100", ref="A1"), cost("JV1", "200", ref="A2")],
+        [invoice("A1", "100"), invoice("A2", "200")],
+        SETTINGS,
+    )
+    assert sorted(f.cost.amount for f in findings) == [Decimal(100), Decimal(200)]
+    assert accepted_total(findings) == Decimal(300)
+
+
+def test_a_name_match_under_another_tax_number_is_review_not_support() -> None:
+    [f] = match(
+        [cost("c1", "1000", supplier="Mlima Stationers", supplier_pin="TEST-SUP-0009")],
+        [invoice("A-1", "1000")],
+        SETTINGS,
+    )
+    assert (f.status, f.supported) == (Status.REVIEW, Decimal(0))
+    assert "TEST-SUP-0001" in f.basis
+
+
+def test_a_credit_note_without_a_supplier_number_nets_its_unique_original() -> None:
+    [f] = match(
+        [cost("c1", "1000", ref="A1")],
+        [invoice("A1", "1000"), invoice("CN1", "400", supplier_pin="", credit_of="A1")],
+        SETTINGS,
+    )
+    assert (f.status, f.supported) == (Status.CREDITED, Decimal(600))
+
+
+def test_a_refund_reduces_the_claim_and_asks_nobody() -> None:
+    findings = match(
+        [cost("c1", "1000", ref="A1"), cost("r", "-400")], [invoice("A1", "1000")], SETTINGS
+    )
+    refund = next(f for f in findings if f.cost.id == "r")
+    assert (refund.status, refund.supported, refund.at_risk) == (
+        Status.SUPPORTED,
+        Decimal(-400),
+        Decimal(0),
+    )
+    assert accepted_total(findings) == Decimal(600)
+
+
+def test_a_cost_with_one_possible_invoice_is_not_robbed_by_an_earlier_one() -> None:
+    a = cost("a", "1000", day=date(2026, 4, 1))
+    b = cost("b", "1000", day=date(2026, 4, 5))
+    x = invoice("X", "1000", day=date(2026, 4, 3))
+    y = invoice("Y", "1000", day=date(2026, 1, 2))
+    found = {f.cost.id: f for f in match([a, b], [x, y], SETTINGS)}
+    assert (found["a"].invoices, found["b"].invoices) == (("Y",), ("X",))
+
+
+def test_a_reused_invoice_number_takes_the_one_that_fits() -> None:
+    [f] = match(
+        [cost("c", "900", day=date(2026, 1, 10), ref="1")],
+        [invoice("1", "500", day=date(2025, 1, 9)), invoice("1", "900", day=date(2026, 1, 9))],
+        SETTINGS,
+    )
+    assert f.supported == Decimal(900)
+
+
+def test_a_part_credited_invoice_without_a_reference_is_credited_not_missing() -> None:
+    [f] = match(
+        [cost("c", "1000")],
+        [invoice("A1", "1000"), invoice("CN1", "400", credit_of="A1")],
+        SETTINGS,
+    )
+    assert (f.status, f.supported) == (Status.CREDITED, Decimal(600))
+
+
+def test_tolerance_decides_a_match_but_never_supports_past_the_invoice() -> None:
+    [f] = match([cost("c", "1000", ref="A1")], [invoice("A1", "999.01")], SETTINGS)
+    assert (f.status, f.supported) == (Status.SUPPORTED, Decimal("999.01"))
+
+
+def test_a_fully_credited_invoice_is_no_part_of_a_split() -> None:
+    [f] = match(
+        [cost("c", "1000")],
+        [
+            invoice("A", "600"),
+            invoice("B", "400"),
+            invoice("Z", "500"),
+            invoice("CZ", "500", credit_of="Z"),
+        ],
+        SETTINGS,
+    )
+    assert (f.status, sorted(f.invoices)) == (Status.SUPPORTED, ["A", "B"])
+
+
+def test_numbers_that_differ_only_at_a_separator_are_two_invoices() -> None:
+    [f] = match([cost("c", "100", ref="12-3")], [invoice("1-23", "200")], SETTINGS)
+    assert f.status is Status.MISSING
+
+
+def test_a_number_typed_without_its_separator_still_matches_when_amounts_agree() -> None:
+    [f] = match(
+        [cost("c", "100", ref="123")], [invoice("12-3", "100", day=date(2025, 1, 1))], SETTINGS
+    )
+    assert (f.status, f.invoices) == (Status.SUPPORTED, ("12-3",))
+
+
+def test_an_exempt_category_is_exempt_even_when_it_names_an_invoice() -> None:
+    [f] = match(
+        [cost("c", "50", ref="A1", category="Bank Charges")], [invoice("A1", "50")], SETTINGS
+    )
+    assert f.status is Status.EXEMPT

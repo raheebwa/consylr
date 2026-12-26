@@ -24,7 +24,13 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from consylr.einvoice.countries import Country
-from consylr.einvoice.match import Settings, accepted_total, match
+from consylr.einvoice.match import (
+    Settings,
+    accepted_total,
+    credits_by_invoice,
+    exempt_rule,
+    match,
+)
 from consylr.einvoice.records import Cost, Invoice, pin, ref
 
 ZERO = Decimal(0)
@@ -42,29 +48,35 @@ class Prediction:
 
 
 def valid_invoices(invoices: Sequence[Invoice], buyer_pin: str) -> Decimal:
-    """Kenya's eTIMS purchases figure, after KRA's adjustments."""
+    """Kenya's eTIMS purchases figure, after KRA's adjustments.
+
+    Duplicates go by supplier and invoice number, on the strict key, so `12-3`
+    and `1-23` stay two invoices. A credit note reduces the invoice it is
+    linked to (`credits_by_invoice`) once, and only if that invoice counts.
+    """
     buyer = pin(buyer_pin)
-    seen: dict[tuple[str, str], Invoice] = {}
+    kept: dict[tuple[str, str], Invoice] = {}
     for inv in invoices:
         if inv.is_credit or pin(inv.buyer_pin) != buyer or pin(inv.supplier_pin) == buyer:
             continue
-        seen.setdefault((pin(inv.supplier_pin), ref(inv.number)), inv)
-    total = sum((i.amount for i in seen.values()), ZERO)
-    credited: set[tuple[str, str, str]] = set()
-    for inv in invoices:
-        key = (pin(inv.supplier_pin), ref(inv.credit_of))
-        mark = (*key, ref(inv.number))
-        if inv.is_credit and key in seen and mark not in credited:
-            credited.add(mark)
-            total -= inv.amount
+        kept.setdefault((pin(inv.supplier_pin), ref(inv.number)), inv)
+    total = sum((i.amount for i in kept.values()), ZERO)
+    links = credits_by_invoice(list(kept.values()) + [i for i in invoices if i.is_credit])
+    seen: set[tuple[str, str]] = set()
+    for inv in kept.values():
+        for cn in links.get(id(inv), []):
+            mark = (pin(cn.supplier_pin), ref(cn.number))
+            if mark not in seen:
+                seen.add(mark)
+                total -= cn.amount
     return total
 
 
 def predict(
     costs: Sequence[Cost], invoices: Sequence[Invoice], country: Country, settings: Settings
 ) -> Prediction:
-    exempt = sum((c.amount for c in costs if c.category in settings.exempt), ZERO)
-    declared = sum((c.amount for c in costs if c.category not in settings.exempt), ZERO)
+    exempt = sum((c.amount for c in costs if exempt_rule(c, settings)), ZERO)
+    declared = sum((c.amount for c in costs if not exempt_rule(c, settings)), ZERO)
     if country.validation == "aggregate":
         valid = valid_invoices(invoices, settings.buyer_pin)
         return Prediction(

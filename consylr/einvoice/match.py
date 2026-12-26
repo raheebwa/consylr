@@ -22,6 +22,13 @@ nothing supported. A guess that happens to be wrong is a false alarm on the
 other cost. A guess that happens to be right is luck the accountant cannot
 check.
 
+**Order matters only where it must.** In the amount pass a cost with exactly
+one candidate invoice is settled first, again and again until none is left, so
+a cost with one way to be supported is never robbed by an earlier cost with
+two. What remains goes in date order to the nearest invoice. Those candidates
+are invoices of one supplier at one amount, which any of the costs could
+claim; which cost takes which does not change a total.
+
 **Duplicate means the evidence says so.** A cost is `DUPLICATE` only when it
 names, by number, an invoice that another cost has already been matched to. Two
 equal payments to one supplier in one month are often two real purchases, so an
@@ -34,14 +41,21 @@ compares the figures as they are, `net` takes VAT off the invoice, and `gross`
 puts the cost's VAT back on. What a cost is supported for stays in the cost's
 own terms, so the accepted total is always in the ledger's basis.
 
-Exempt categories are settled before the amount passes, and after the
-by-number pass. A salary line has no invoice, and it must not take a supplier's
-invoice by coincidence of amount. A line that names an invoice number is still
-matched to it.
+Exempt categories are settled first. A salary line has no invoice, and it
+must not take a supplier's invoice by coincidence of amount or of a number.
+Categories are compared folded, so `Bank Charges` is `bank_charges`.
+
+A negative cost is a refund. It reduces the claim, needs no invoice, and is
+never a request to a supplier.
+
+**A tax number outranks a name.** A cost that carries a number the download
+does not know is matched to another number's invoice only by name. That is a
+question for the accountant, so it goes to `REVIEW`, never to `SUPPORTED`.
 """
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -51,7 +65,7 @@ from enum import StrEnum
 from itertools import combinations
 
 from consylr.einvoice import names
-from consylr.einvoice.records import Cost, Invoice, pin, ref
+from consylr.einvoice.records import Cost, Invoice, loose_ref, pin, ref
 
 ZERO = Decimal(0)
 BASES = ("as_given", "net", "gross")
@@ -122,6 +136,45 @@ def accepted_total(findings: Iterable[Finding]) -> Decimal:
     return sum((f.supported for f in findings), ZERO)
 
 
+_FOLD = re.compile(r"[^0-9a-z]+")
+
+
+def fold(category: str) -> str:
+    """A category as a key: `Bank Charges`, `bank-charges` and `bank_charges` agree."""
+    return _FOLD.sub("_", category.casefold()).strip("_")
+
+
+def exempt_rule(cost: Cost, settings: Settings) -> str | None:
+    """The rule that exempts this cost's category, if one does."""
+    rules = {fold(k): v for k, v in settings.exempt.items()}
+    return rules.get(fold(cost.category))
+
+
+def credits_by_invoice(invoices: Sequence[Invoice]) -> dict[int, list[Invoice]]:
+    """Each credit note, under the `id()` of the invoice it reduces.
+
+    A credit is linked by its original's number within its own supplier number.
+    A credit carrying no supplier number is linked by the number alone, only
+    where exactly one invoice in the download has it. Anything else stays
+    unlinked and reduces nothing, rather than reducing a guess.
+    """
+    originals: dict[str, list[Invoice]] = defaultdict(list)
+    for inv in invoices:
+        if not inv.is_credit:
+            originals[ref(inv.number)].append(inv)
+    out: dict[int, list[Invoice]] = defaultdict(list)
+    for cn in invoices:
+        if not cn.is_credit:
+            continue
+        named = originals.get(ref(cn.credit_of), [])
+        cp = pin(cn.supplier_pin)
+        if cp:
+            named = [o for o in named if pin(o.supplier_pin) == cp]
+        if len(named) == 1 or (cp and named):
+            out[id(named[0])].append(cn)
+    return out
+
+
 def _key(invoice: Invoice) -> str:
     """Which supplier an invoice belongs to: its number, or its name without one."""
     return pin(invoice.supplier_pin) or "name:" + names.canonical(invoice.supplier)
@@ -134,15 +187,15 @@ class _Book:
         self.settings = settings
         self.groups: dict[str, list[Invoice]] = defaultdict(list)
         #: What credit notes take off each invoice, on the comparison basis.
-        self.credits: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
+        self.credits: dict[int, Decimal] = defaultdict(lambda: ZERO)
         self.label: dict[str, str] = {}
         for inv in sorted(invoices, key=lambda i: (i.day, i.number)):
-            key = _key(inv)
-            self.label.setdefault(key, inv.supplier)
-            if inv.is_credit:
-                self.credits[(key, ref(inv.credit_of))] += self.base(inv)
-            else:
+            if not inv.is_credit:
+                key = _key(inv)
+                self.label.setdefault(key, inv.supplier)
                 self.groups[key].append(inv)
+        for original, notes in credits_by_invoice(invoices).items():
+            self.credits[original] = sum((self.base(n) for n in notes), ZERO)
         self.claimed: dict[int, str] = {}
         self._suppliers: dict[tuple[str, str], tuple[str, ...]] = {}
 
@@ -171,14 +224,11 @@ class _Book:
 
     def net(self, inv: Invoice) -> Decimal:
         """An invoice's figure on the comparison basis, after credit notes."""
-        return self.base(inv) - self.credits[(_key(inv), ref(inv.number))]
+        return self.base(inv) - self.credits[id(inv)]
 
     def target(self, cost: Cost) -> Decimal:
         """A cost's figure on the comparison basis."""
         return cost.amount + cost.vat if self.settings.basis == "gross" else cost.amount
-
-    def credited(self, inv: Invoice) -> Decimal:
-        return self.credits[(_key(inv), ref(inv.number))]
 
     def free(self, inv: Invoice) -> bool:
         return id(inv) not in self.claimed
@@ -190,15 +240,38 @@ class _Book:
             inv
             for key in self.suppliers(cost)
             for inv in self.groups[key]
-            if self.free(inv) and lo <= inv.day <= hi
+            if self.free(inv) and lo <= inv.day <= hi and self.net(inv) > 0
         ]
 
 
+def _foreign(cost: Cost, invs: Sequence[Invoice]) -> str | None:
+    """The other tax number on these invoices, where the cost carries its own."""
+    cp = pin(cost.supplier_pin)
+    for inv in invs:
+        if cp and pin(inv.supplier_pin) != cp:
+            return inv.supplier_pin or "no number"
+    return None
+
+
 def _settle(cost: Cost, invs: Sequence[Invoice], book: _Book, basis: str) -> Finding:
-    """What a cost is worth once it is matched to these invoices."""
+    """What a cost is worth once it is matched to these invoices.
+
+    The tolerance decides that the invoices are this cost's. It never decides
+    how much they support: that is at most what they say, to the cent, because
+    the total is checked to the shilling.
+    """
     for inv in invs:
         book.claimed[id(inv)] = cost.id
     numbers = tuple(inv.number for inv in invs)
+    other = _foreign(cost, invs)
+    if other is not None:
+        return Finding(
+            cost,
+            Status.REVIEW,
+            ZERO,
+            numbers,
+            f"{basis}; invoice from {other} under a different number from the cost's",
+        )
     buyer = pin(book.settings.buyer_pin)
     if any(pin(inv.buyer_pin) != buyer for inv in invs):
         return Finding(
@@ -211,11 +284,8 @@ def _settle(cost: Cost, invs: Sequence[Invoice], book: _Book, basis: str) -> Fin
     gross = sum((book.base(inv) for inv in invs), ZERO)
     net = sum((book.net(inv) for inv in invs), ZERO)
     target = book.target(cost)
-    tolerance = book.settings.tolerance
     # Short support is translated back into the cost's own terms.
-    supported = (
-        cost.amount if net >= target - tolerance else max(net - (target - cost.amount), ZERO)
-    )
+    supported = cost.amount if net >= target else max(net - (target - cost.amount), ZERO)
     if supported < cost.amount and net < gross:
         return Finding(
             cost,
@@ -230,17 +300,37 @@ def _settle(cost: Cost, invs: Sequence[Invoice], book: _Book, basis: str) -> Fin
 
 
 def _by_number(cost: Cost, book: _Book) -> Finding | None:
-    wanted = ref(cost.invoice_ref)
-    if not wanted:
+    """Supplier and invoice number, the strongest evidence there is.
+
+    A supplier may reuse a number across years, so of the free invoices with
+    this number the one closest in amount, then in date, is taken. A number
+    typed without its separator is tried loosely only when the strict key finds
+    nothing, and then only an invoice whose amount agrees is taken.
+    """
+    if not ref(cost.invoice_ref):
         return None
-    named = [
-        inv for key in book.suppliers(cost) for inv in book.groups[key] if ref(inv.number) == wanted
-    ]
+    pool = [inv for key in book.suppliers(cost) for inv in book.groups[key]]
+    target = book.target(cost)
+    named = [inv for inv in pool if ref(inv.number) == ref(cost.invoice_ref)]
+    basis = "supplier and invoice number"
+    if not named:
+        loose = loose_ref(cost.invoice_ref)
+        named = [
+            inv
+            for inv in pool
+            if loose_ref(inv.number) == loose
+            and abs(book.net(inv) - target) <= book.settings.tolerance
+        ]
+        basis = "supplier, invoice number without its separators, and amount"
     if not named:
         return None
     free = [inv for inv in named if book.free(inv)]
     if free:
-        return _settle(cost, free[:1], book, "supplier and invoice number")
+        best = min(
+            free,
+            key=lambda i: (abs(book.net(i) - target), abs((i.day - cost.day).days), i.number),
+        )
+        return _settle(cost, [best], book, basis)
     first = book.claimed[id(named[0])]
     return Finding(
         cost,
@@ -251,15 +341,24 @@ def _by_number(cost: Cost, book: _Book) -> Finding | None:
     )
 
 
-def _by_amount(cost: Cost, book: _Book) -> Finding | None:
+def _amount_fits(cost: Cost, book: _Book) -> list[Invoice]:
+    """Free invoices whose amount is this cost's: after credit notes first, and
+    failing that before them, which a part credit then reduces."""
     tolerance = book.settings.tolerance
     target = book.target(cost)
-    fits = [inv for inv in book.window(cost) if abs(book.net(inv) - target) <= tolerance]
-    if not fits:
-        return None
+    window = book.window(cost)
+    after = [inv for inv in window if abs(book.net(inv) - target) <= tolerance]
+    if after:
+        return after
+    return [
+        inv
+        for inv in window
+        if book.net(inv) < book.base(inv) and abs(book.base(inv) - target) <= tolerance
+    ]
+
+
+def _by_amount(cost: Cost, book: _Book, fits: Sequence[Invoice]) -> Finding:
     buyer = pin(book.settings.buyer_pin)
-    # Prefer an invoice to this buyer, then the nearest date. Equal candidates
-    # are interchangeable, so the invoice number breaks the tie for stability.
     best = min(
         fits, key=lambda i: (pin(i.buyer_pin) != buyer, abs((i.day - cost.day).days), i.number)
     )
@@ -322,7 +421,7 @@ def _by_instalments(cost: Cost, open_costs: Sequence[Cost], book: _Book) -> list
             (
                 o
                 for o in open_costs
-                if o.id != cost.id
+                if o is not cost
                 and lo <= o.day <= hi
                 and book.target(o) < value
                 and keys & set(book.suppliers(o))
@@ -359,6 +458,9 @@ def _by_instalments(cost: Cost, open_costs: Sequence[Cost], book: _Book) -> list
     others_n = len(members) - 1
     basis = f"with {others_n} other cost{'s' if others_n > 1 else ''}, one invoice"
     book.claimed[id(inv)] = cost.id
+    if any(_foreign(m, [inv]) for m in members):
+        basis += f"; invoice from {inv.supplier_pin or 'no number'} under a different number"
+        return [Finding(m, Status.REVIEW, ZERO, (inv.number,), basis) for m in members]
     if pin(inv.buyer_pin) != pin(s.buyer_pin):
         basis += "; issued to a different buyer number"
         return [Finding(m, Status.WRONG_BUYER, ZERO, (inv.number,), basis) for m in members]
@@ -366,30 +468,53 @@ def _by_instalments(cost: Cost, open_costs: Sequence[Cost], book: _Book) -> list
 
 
 def match(costs: Iterable[Cost], invoices: Sequence[Invoice], settings: Settings) -> list[Finding]:
-    """One finding per cost, in date order."""
+    """One finding per cost, in date order. Costs are told apart by position,
+    never by id: voucher numbers repeat across journal lines."""
     book = _Book(invoices, settings)
-    ordered = sorted(costs, key=lambda c: (c.day, c.id))
-    found: dict[str, Finding] = {}
+    ordered = sorted(
+        costs, key=lambda c: (c.day, c.id, c.amount, c.invoice_ref, c.supplier, c.supplier_pin)
+    )
+    found: dict[int, Finding] = {}
+    slot = {id(c): n for n, c in enumerate(ordered)}
+
+    def open_() -> list[Cost]:
+        return [c for n, c in enumerate(ordered) if n not in found]
 
     def run(step: Callable[[Cost], Finding | None]) -> None:
-        for c in ordered:
-            if c.id not in found and (f := step(c)) is not None:
-                found[c.id] = f
+        for n, c in enumerate(ordered):
+            if n not in found and (f := step(c)) is not None:
+                found[n] = f
 
+    def exempt(c: Cost) -> Finding | None:
+        rule = exempt_rule(c, settings)
+        return None if rule is None else Finding(c, Status.EXEMPT, c.amount, basis=rule)
+
+    def refund(c: Cost) -> Finding | None:
+        if c.amount > 0:
+            return None
+        return Finding(c, Status.SUPPORTED, c.amount, basis="a refund reduces the claim")
+
+    run(exempt)
+    run(refund)
     run(lambda c: _by_number(c, book))
-    run(
-        lambda c: (
-            Finding(c, Status.EXEMPT, c.amount, basis=settings.exempt[c.category])
-            if c.category in settings.exempt
-            else None
-        )
-    )
-    run(lambda c: _by_amount(c, book))
+
+    # The amount pass: costs with exactly one candidate first, until stable.
+    changed = True
+    while changed:
+        changed = False
+        for c in open_():
+            fits = _amount_fits(c, book)
+            if len(fits) == 1:
+                found[slot[id(c)]] = _by_amount(c, book, fits)
+                changed = True
+    for c in open_():
+        if fits := _amount_fits(c, book):
+            found[slot[id(c)]] = _by_amount(c, book, fits)
+
     run(lambda c: _by_split(c, book))
-    for c in ordered:
-        if c.id not in found:
-            open_costs = [o for o in ordered if o.id not in found]
-            for f in _by_instalments(c, open_costs, book):
-                found[f.cost.id] = f
+    for c in open_():
+        if slot[id(c)] not in found:
+            for f in _by_instalments(c, open_(), book):
+                found[slot[id(f.cost)]] = f
     run(lambda c: Finding(c, Status.MISSING, ZERO, basis="no e-invoice found"))
-    return [found[c.id] for c in ordered]
+    return [found[n] for n in range(len(ordered))]

@@ -19,21 +19,36 @@ from datetime import date
 from decimal import Decimal
 
 _NOT_ALNUM = re.compile(r"[^0-9A-Z]")
-_SEGMENT = re.compile(r"[0-9A-Z]+")
-_LEADING_ZEROS = re.compile(r"(?<![0-9])0+(?=[0-9])")
+_RUN = re.compile(r"[A-Z]+|[0-9]+")
+
+
+def _runs(value: str | None) -> list[str]:
+    """Letter runs and digit runs, digit runs without their leading zeros."""
+    if not value:
+        return []
+    return [r.lstrip("0") or "0" if r.isdigit() else r for r in _RUN.findall(value.upper())]
 
 
 def ref(value: str | None) -> str:
-    """An invoice number as a key: upper case, letters and digits only, and no
-    leading zeros on any run of digits.
+    """An invoice number as a key: its runs of letters and of digits, upper case,
+    each digit run without leading zeros, joined by a boundary.
 
-    `INV-0042`, `inv 42` and `INV/042` are one invoice. `INV-42A` and `INV-42`
-    are not. Zeros are stripped per segment before the separators go, so
-    `NAL35-00432` and `nal35 432` are one invoice too.
+    `INV-0042`, `inv 42`, `INV/042` and `INV0042` are one invoice: a letter
+    meeting a digit is a boundary whether or not a separator was typed.
+    `12-3` and `1-23` are two invoices, because a separator between digits is
+    the only thing telling them apart. `INV-42A` and `INV-42` are two as well.
     """
-    if not value:
-        return ""
-    return "".join(_LEADING_ZEROS.sub("", s) for s in _SEGMENT.findall(value.upper()))
+    return "-".join(_runs(value))
+
+
+def loose_ref(value: str | None) -> str:
+    """The same key with every boundary dropped, so `12-3` and `123` agree.
+
+    Too loose to match on alone: `12-3` and `1-23` agree here as well. It is a
+    fallback for a number typed without its separator, used only where amount
+    and supplier agree too.
+    """
+    return "".join(_runs(value))
 
 
 def pin(value: str | None) -> str:
