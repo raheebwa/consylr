@@ -1,0 +1,23 @@
+{
+ "code": "UG",
+ "name": "Uganda",
+ "currency": "UGX",
+ "system": "URA EFRIS",
+ "income_tax_rate": {"value": "0.30", "source": "Income Tax Act, Third Schedule Part II; https://ura.go.ug/wp-content/uploads/2023/08/10580_DT_LAWS_JULY_2021.pdf"},
+ "vat_rate": {"value": "0.18", "source": "VAT (Rate of Tax) Order 2005; https://ura.go.ug/wp-content/uploads/2023/08/10580_DT_LAWS_JULY_2021.pdf"},
+ "validation": "line",
+ "exempt": {
+  "emoluments": {"rule": "ITA s.22(3)(m) applies to purchases from suppliers required to use EFRIS; emoluments are not such a purchase"},
+  "supplier_not_designated": {"rule": "ITA s.22(3)(m): the disallowance applies only where the supplier is required to use EFRIS (https://ura.go.ug/?p=71626)"}
+ },
+ "sources": [
+  "https://ura.go.ug/?p=71626",
+  "https://ura.go.ug/storage/2026/08/EFRIS-HANDBOOK-FY-2026-27.pdf",
+  "https://ura.go.ug/en/treatment-of-credit-notes-upon-approval/"
+ ],
+ "caveats": [
+  "URA publishes no list of expense types exempt from the EFRIS rule; it turns on whether the supplier is designated. Tag such costs supplier_not_designated.",
+  "The layout of the EFRIS buyer purchases report and the FDN format have not been seen; map them with a mapping file.",
+  "A credit note is recognised in the month of the original invoice (from August 2024 returns)."
+ ]
+}

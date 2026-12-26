@@ -1,0 +1,19 @@
+{
+ "code": "TZ", "name": "Tanzania (Mainland)", "currency": "TZS", "system": "TRA EFD/VFD",
+ "income_tax_rate": {"value": "0.30", "source": "https://www.tra.go.tz/images/uploads/pages/TAXES_AND_DUTIES_AT_A_GLANCE_2025_2026.pdf"},
+ "vat_rate": {"value": "0.18", "source": "VAT Act Cap. 148 s.5(1)"},
+ "validation": "line",
+ "exempt": {
+  "non_resident_no_pe": {"rule": "Income Tax Act s.11(4)(a), inserted by Finance Act 2024 s.35"},
+  "supplier_excluded": {"rule": "Income Tax Act s.11(4)(b); Tax Administration Act s.36(2) excluded persons"}
+ },
+ "sources": [
+  "https://tra.go.tz/images/uploads/acts/Finance_Act_2024_%281%29.pdf",
+  "https://www.trab.go.tz/uploads/documents/en-1776866166-THE%20VALUE%20ADDED%20TAX%20ACT.pdf"
+ ],
+ "caveats": [
+  "Income Tax Act s.11(4) requires fiscal receipts from 1 July 2024.",
+  "TRA publishes no buyer purchase list that was found; the e-invoice side must come from receipts the company holds.",
+  "Emoluments and interest are not purchases from a supplier and are not listed here; tag them only once a source is found."
+ ]
+}

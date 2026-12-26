@@ -1,0 +1,37 @@
+{
+ "code": "KE",
+ "name": "Kenya",
+ "currency": "KES",
+ "system": "KRA eTIMS",
+ "income_tax_rate": {"value": "0.30", "source": "https://www.kra.go.ke/business/companies-partnerships/companies-partnerships-pin-taxes/companies-partnerships-file-pay"},
+ "vat_rate": {"value": "0.16", "source": "https://www.kra.go.ke/business/companies-partnerships/companies-partnerships-pin-taxes/companies-partnerships-file-pay"},
+ "validation": "aggregate",
+ "exempt": {
+  "emoluments": {"rule": "TPA s.23A(4); KRA expense validation guide s.4.2: emoluments (return row 6.5)"},
+  "direct_wages": {"rule": "KRA expense validation guide s.4.2: direct wages (row 2.3.1) exempt from validation"},
+  "interest": {"rule": "TPA s.23A(4); KRA expense validation guide s.4.2: interest expenses (row 7.1)"},
+  "bank_charges": {"rule": "KRA expense validation guide s.4.2: fees charged by financial institutions (row 7.2)"},
+  "airline_tickets": {"rule": "TPA s.23A(4); KRA expense validation guide s.4.2: airline passenger ticketing (row 5.2)"},
+  "imports": {"rule": "TPA s.23A(4); KRA expense validation guide s.4.2: imported goods (row 2.2.2)"},
+  "imported_services": {"rule": "KRA expense validation guide s.4.2: imported services incl. non-residents without a PE (row 2.2.3)"},
+  "final_withholding": {"rule": "KRA expense validation guide s.4.2: expenses subject to final withholding tax"},
+  "investment_allowance": {"rule": "TPA s.23A(4); KRA expense validation guide s.4.2: investment allowances and internal accounting adjustments"},
+  "depreciation": {"rule": "KRA expense validation guide s.4.2: depreciation (row 6.1) exempt from validation"},
+  "bad_debts": {"rule": "KRA expense validation guide s.4.2: bad debts written off and provisions (rows 5.4, 5.16)"},
+  "insurance": {"rule": "KRA expense validation guide s.4.2: insurance (row 7.4); the guide warns some insurers now issue eTIMS invoices"},
+  "fx_loss": {"rule": "KRA expense validation guide s.4.2: realised and unrealised foreign exchange loss (rows 7.5, 7.6)"},
+  "opening_stock": {"rule": "KRA expense validation guide s.4.2: opening stock (row 2.1)"}
+ },
+ "sources": [
+  "https://www.kra.go.ke/images/publications/The-Finance-Act--2023.pdf",
+  "https://www.kra.go.ke/images/publications/Tax-Procedures-Act--2026.pdf",
+  "https://www.kra.go.ke/news-center/public-notices/2375-filing-of-2025-income-tax-returns",
+  "https://www.kra.go.ke/images/publications/User-Guide---Income-and-Expense-Validations-in-Income-Tax-Returns--May-2026.pdf"
+ ],
+ "caveats": [
+  "Income Tax Act s.16(1)(c) disallows expenses without an eTIMS invoice from 1 January 2024; KRA allowed unsupported expenses on 2025 returns only.",
+  "KRA validates in aggregate: local expenses less exempt rows against eTIMS invoices received with the buyer PIN correctly captured.",
+  "The text of the Tax Procedures (Electronic Tax Invoice) Regulations 2024, paragraph 10, was not read.",
+  "The column headers of the iTax dashboard purchases download have not been seen; map them with a mapping file."
+ ]
+}

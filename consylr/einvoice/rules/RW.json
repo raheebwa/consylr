@@ -1,0 +1,21 @@
+{
+ "code": "RW", "name": "Rwanda", "currency": "RWF", "system": "RRA EBM",
+ "income_tax_rate": {"value": "0.28", "source": "Law 051/2023 Art. 2; https://www.rra.gov.rw/fileadmin/Folder_for_2025/BASIC_INFORMATION_version_2025.pdf"},
+ "vat_rate": {"value": "0.18", "source": "Law 049/2023 Art. 4(b); https://www.rra.gov.rw/fileadmin/user_upload/LAW_ESTABLISHING_VALUE_ADDED_TAX.pdf"},
+ "validation": "line",
+ "exempt": {
+  "imports": {"rule": "RRA Income Tax FAQ 2024 Q10: customs declarations are accepted support"},
+  "final_withholding": {"rule": "RRA Income Tax FAQ 2024 Q10: withholding-tax supported transactions are accepted"},
+  "emoluments": {"rule": "RRA Tax Handbook 2025 p.166: salaries are checked against the PAYE declaration, not EBM"},
+  "ledger_annexure": {"rule": "RRA Income Tax FAQ 2024 Q10: expenses without EBM, such as government services, go in the ledger annexure for review"}
+ },
+ "sources": [
+  "https://www.rra.gov.rw/fileadmin/user_upload/Income_Tax_law_of_2022.pdf",
+  "https://www.rra.gov.rw/fileadmin/Folder_for_2025/RRA_Tax_Handbook_2025.pdf",
+  "https://www.rra.gov.rw/fileadmin/user_upload/RRA_FAQs_INCOME_TAX__2024.pdf"
+ ],
+ "caveats": [
+  "Law 027/2022 Art. 24 requires invoices accepted by RRA; the EBM requirement is RRA practice, not named in the statute.",
+  "Ledger-annexure costs are reviewed by RRA, not automatically accepted; treating them as exempt may overstate the accepted total."
+ ]
+}

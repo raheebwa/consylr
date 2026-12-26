@@ -1,0 +1,18 @@
+{
+ "code": "ZM", "name": "Zambia", "currency": "ZMW", "system": "ZRA Smart Invoice",
+ "income_tax_rate": {"value": "0.30", "source": "https://www.zra.org.zm/tax-information/ (worked example; Charging Schedule not read)"},
+ "vat_rate": {"value": "0.16", "source": "https://www.zra.org.zm/tax-information/"},
+ "disallows_income_tax": false,
+ "validation": "line",
+ "exempt": {
+  "imports": {"rule": "VAT Act s.18(3) as amended by Act 23 of 2024: import bills of entry"}
+ },
+ "sources": [
+  "https://www.parliament.gov.zm/sites/default/files/documents/acts/Act%20No%2023%20of%202024%20Value%20Added%20Tax.pdf",
+  "https://www.zra.org.zm/wp-content/uploads/2024/08/Smart-Invoice-FAQs.pdf"
+ ],
+ "caveats": [
+  "No statute was found that disallows an income-tax deduction for want of a Smart Invoice; only input VAT is priced at risk.",
+  "The primary text of Income Tax Act s.45 as replaced in 2023 and SI 84/2025 were not read."
+ ]
+}
