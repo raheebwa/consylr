@@ -8,7 +8,9 @@ one cost at most. The passes run in order of how much they rest on:
    the baseline to beat;
 2. supplier, amount and date, for a reference that was typed wrong or never
    typed at all;
-3. supplier and a sum of two or more invoices, for a bill the supplier split.
+3. supplier and a sum of two or more invoices, for a bill the supplier split;
+4. supplier and a sum of two or more costs, for one invoice paid in
+   instalments or booked as separate lines.
 
 A weaker pass only sees what the stronger ones left. Interleaving them per cost
 lets an early cost's amount-only match take the invoice a later cost names
@@ -25,6 +27,12 @@ names, by number, an invoice that another cost has already been matched to. Two
 equal payments to one supplier in one month are often two real purchases, so an
 amount-only collision is `MISSING`, which asks the supplier, and not `DUPLICATE`,
 which drops the cost.
+
+**Amounts are compared on one basis.** A ledger is often kept net of VAT while
+the download carries gross totals. `Settings.basis` says which: `as_given`
+compares the figures as they are, `net` takes VAT off the invoice, and `gross`
+puts the cost's VAT back on. What a cost is supported for stays in the cost's
+own terms, so the accepted total is always in the ledger's basis.
 
 Exempt categories are settled before the amount passes, and after the
 by-number pass. A salary line has no invoice, and it must not take a supplier's
@@ -46,6 +54,7 @@ from consylr.einvoice import names
 from consylr.einvoice.records import Cost, Invoice, pin, ref
 
 ZERO = Decimal(0)
+BASES = ("as_given", "net", "gross")
 
 
 class Status(StrEnum):
@@ -67,6 +76,11 @@ class Settings:
     exempt: Mapping[str, str] = field(default_factory=dict)
     #: The largest difference between cost and invoice that is rounding.
     tolerance: Decimal = Decimal("1.00")
+    #: The tolerance for a sum of several invoices or several costs. Tighter,
+    #: because the chance that some unrelated set lands within a shilling grows
+    #: with every combination tried. On made-up years of 2,000 costs, ±1 let
+    #: four unrelated invoices support a cost that had none.
+    sum_tolerance: Decimal = Decimal("0.05")
     #: How far before the cost an invoice may be dated.
     before_days: int = 90
     #: How far after the cost a late invoice may be dated.
@@ -75,6 +89,14 @@ class Settings:
     max_split: int = 4
     #: Invoices considered for a split, nearest in date first.
     split_candidates: int = 16
+    #: Costs considered for instalments of one invoice, nearest in date first.
+    instalment_candidates: int = 12
+    #: `as_given`, `net` (invoice less its VAT) or `gross` (cost plus its VAT).
+    basis: str = "as_given"
+
+    def __post_init__(self) -> None:
+        if self.basis not in BASES:
+            raise ValueError(f"basis {self.basis!r} is not one of {', '.join(BASES)}")
 
 
 @dataclass(frozen=True)
@@ -111,13 +133,14 @@ class _Book:
     def __init__(self, invoices: Sequence[Invoice], settings: Settings) -> None:
         self.settings = settings
         self.groups: dict[str, list[Invoice]] = defaultdict(list)
+        #: What credit notes take off each invoice, on the comparison basis.
         self.credits: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
         self.label: dict[str, str] = {}
         for inv in sorted(invoices, key=lambda i: (i.day, i.number)):
             key = _key(inv)
             self.label.setdefault(key, inv.supplier)
             if inv.is_credit:
-                self.credits[(key, ref(inv.credit_of))] += inv.amount
+                self.credits[(key, ref(inv.credit_of))] += self.base(inv)
             else:
                 self.groups[key].append(inv)
         self.claimed: dict[int, str] = {}
@@ -142,8 +165,17 @@ class _Book:
             )
         return self._suppliers[memo]
 
+    def base(self, inv: Invoice) -> Decimal:
+        """An invoice's figure on the comparison basis, before credit notes."""
+        return inv.amount - inv.vat if self.settings.basis == "net" else inv.amount
+
     def net(self, inv: Invoice) -> Decimal:
-        return inv.amount - self.credits[(_key(inv), ref(inv.number))]
+        """An invoice's figure on the comparison basis, after credit notes."""
+        return self.base(inv) - self.credits[(_key(inv), ref(inv.number))]
+
+    def target(self, cost: Cost) -> Decimal:
+        """A cost's figure on the comparison basis."""
+        return cost.amount + cost.vat if self.settings.basis == "gross" else cost.amount
 
     def credited(self, inv: Invoice) -> Decimal:
         return self.credits[(_key(inv), ref(inv.number))]
@@ -176,10 +208,14 @@ def _settle(cost: Cost, invs: Sequence[Invoice], book: _Book, basis: str) -> Fin
             numbers,
             basis + "; issued to a different buyer number",
         )
-    gross = sum((inv.amount for inv in invs), ZERO)
+    gross = sum((book.base(inv) for inv in invs), ZERO)
     net = sum((book.net(inv) for inv in invs), ZERO)
+    target = book.target(cost)
     tolerance = book.settings.tolerance
-    supported = cost.amount if net >= cost.amount - tolerance else max(net, ZERO)
+    # Short support is translated back into the cost's own terms.
+    supported = (
+        cost.amount if net >= target - tolerance else max(net - (target - cost.amount), ZERO)
+    )
     if supported < cost.amount and net < gross:
         return Finding(
             cost,
@@ -217,7 +253,8 @@ def _by_number(cost: Cost, book: _Book) -> Finding | None:
 
 def _by_amount(cost: Cost, book: _Book) -> Finding | None:
     tolerance = book.settings.tolerance
-    fits = [inv for inv in book.window(cost) if abs(book.net(inv) - cost.amount) <= tolerance]
+    target = book.target(cost)
+    fits = [inv for inv in book.window(cost) if abs(book.net(inv) - target) <= tolerance]
     if not fits:
         return None
     buyer = pin(book.settings.buyer_pin)
@@ -231,21 +268,22 @@ def _by_amount(cost: Cost, book: _Book) -> Finding | None:
 
 def _by_split(cost: Cost, book: _Book) -> Finding | None:
     s = book.settings
+    target = book.target(cost)
     pool = sorted(
-        (inv for inv in book.window(cost) if book.net(inv) <= cost.amount + s.tolerance),
+        (inv for inv in book.window(cost) if book.net(inv) <= target + s.tolerance),
         key=lambda i: (abs((i.day - cost.day).days), i.number),
     )[: s.split_candidates]
     fits = [
         group
         for size in range(2, s.max_split + 1)
         for group in combinations(pool, size)
-        if abs(sum((book.net(i) for i in group), ZERO) - cost.amount) <= s.tolerance
+        if abs(sum((book.net(i) for i in group), ZERO) - target) <= s.sum_tolerance
     ]
     if not fits:
         return None
 
     def gap(group: tuple[Invoice, ...]) -> Decimal:
-        return abs(sum((book.net(i) for i in group), ZERO) - cost.amount)
+        return abs(sum((book.net(i) for i in group), ZERO) - target)
 
     # A set that sums closer beats one that only fits inside the tolerance.
     # With thirty invoices a year from one supplier, an unrelated set lands
@@ -261,6 +299,70 @@ def _by_split(cost: Cost, book: _Book) -> Finding | None:
         basis=f"{len(fits)} different sets of invoices sum to this cost",
         alternatives=tuple(tuple(sorted(i.number for i in g)) for g in fits),
     )
+
+
+def _by_instalments(cost: Cost, open_costs: Sequence[Cost], book: _Book) -> list[Finding]:
+    """This cost and up to three others of the supplier's that together pay one
+    free invoice: instalments, or a bill booked as separate lines.
+
+    Only open costs take part, so a cost any stronger pass settled is never
+    pulled into a group. The same rules as a split apply: the closest sum wins,
+    and two equally close groups go to review rather than to a guess.
+    """
+    s = book.settings
+    keys = set(book.suppliers(cost))
+    fits: list[tuple[Invoice, tuple[Cost, ...]]] = []
+    for inv in book.window(cost):
+        value = book.net(inv)
+        if value <= book.target(cost) + s.tolerance:
+            continue
+        lo = inv.day - timedelta(days=s.after_days)
+        hi = inv.day + timedelta(days=s.before_days)
+        others = sorted(
+            (
+                o
+                for o in open_costs
+                if o.id != cost.id
+                and lo <= o.day <= hi
+                and book.target(o) < value
+                and keys & set(book.suppliers(o))
+            ),
+            key=lambda o: (abs((o.day - inv.day).days), o.id),
+        )[: s.instalment_candidates]
+        for size in range(1, s.max_split):
+            for group in combinations(others, size):
+                members = (cost, *group)
+                if abs(sum((book.target(m) for m in members), ZERO) - value) <= s.sum_tolerance:
+                    fits.append((inv, members))
+    if not fits:
+        return []
+
+    def gap(fit: tuple[Invoice, tuple[Cost, ...]]) -> Decimal:
+        inv, members = fit
+        return abs(sum((book.target(m) for m in members), ZERO) - book.net(inv))
+
+    closest = min(gap(f) for f in fits)
+    fits = [f for f in fits if gap(f) == closest]
+    if len(fits) > 1:
+        return [
+            Finding(
+                cost,
+                Status.REVIEW,
+                ZERO,
+                basis=f"{len(fits)} different sets of costs pay one invoice with this cost",
+                alternatives=tuple(
+                    (inv.number, *sorted(m.id for m in members)) for inv, members in fits
+                ),
+            )
+        ]
+    inv, members = fits[0]
+    others_n = len(members) - 1
+    basis = f"with {others_n} other cost{'s' if others_n > 1 else ''}, one invoice"
+    book.claimed[id(inv)] = cost.id
+    if pin(inv.buyer_pin) != pin(s.buyer_pin):
+        basis += "; issued to a different buyer number"
+        return [Finding(m, Status.WRONG_BUYER, ZERO, (inv.number,), basis) for m in members]
+    return [Finding(m, Status.SUPPORTED, m.amount, (inv.number,), basis) for m in members]
 
 
 def match(costs: Iterable[Cost], invoices: Sequence[Invoice], settings: Settings) -> list[Finding]:
@@ -284,5 +386,10 @@ def match(costs: Iterable[Cost], invoices: Sequence[Invoice], settings: Settings
     )
     run(lambda c: _by_amount(c, book))
     run(lambda c: _by_split(c, book))
+    for c in ordered:
+        if c.id not in found:
+            open_costs = [o for o in ordered if o.id not in found]
+            for f in _by_instalments(c, open_costs, book):
+                found[f.cost.id] = f
     run(lambda c: Finding(c, Status.MISSING, ZERO, basis="no e-invoice found"))
     return [found[c.id] for c in ordered]

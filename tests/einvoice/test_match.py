@@ -236,3 +236,90 @@ def test_a_split_summing_exactly_beats_one_inside_tolerance() -> None:
         SETTINGS,
     )
     assert (f.status, sorted(f.invoices)) == (Status.SUPPORTED, ["A-1", "A-2"])
+
+
+def test_instalments_that_sum_to_one_invoice_are_each_supported() -> None:
+    findings = match(
+        [cost("c1", "600"), cost("c2", "400", day=date(2026, 3, 20))],
+        [invoice("A-1", "1000")],
+        SETTINGS,
+    )
+    assert [(f.status, f.supported, f.invoices) for f in findings] == [
+        (Status.SUPPORTED, Decimal(600), ("A-1",)),
+        (Status.SUPPORTED, Decimal(400), ("A-1",)),
+    ]
+    assert findings[0].basis == "with 1 other cost, one invoice"
+
+
+def test_instalments_to_an_invoice_for_another_buyer_are_wrong_buyer() -> None:
+    findings = match(
+        [cost("c1", "600"), cost("c2", "400")], [invoice("A-1", "1000", buyer_pin="")], SETTINGS
+    )
+    assert {f.status for f in findings} == {Status.WRONG_BUYER}
+
+
+def test_two_equally_good_sets_of_instalments_go_to_review() -> None:
+    findings = match(
+        [cost("c1", "600"), cost("c2", "400"), cost("c3", "400")],
+        [invoice("A-1", "1000")],
+        SETTINGS,
+    )
+    assert findings[0].status is Status.REVIEW
+    assert all(f.supported == 0 for f in findings)
+
+
+def test_costs_of_another_supplier_do_not_combine() -> None:
+    findings = match(
+        [cost("c1", "600"), cost("c2", "400", supplier="Ziwa Motors", supplier_pin=OTHER)],
+        [invoice("A-1", "1000")],
+        SETTINGS,
+    )
+    assert {f.status for f in findings} == {Status.MISSING}
+
+
+def vat_invoice(number: str, amount: str, vat: str) -> Invoice:
+    return Invoice(
+        number=number,
+        day=date(2026, 3, 9),
+        supplier="MLIMA STATIONERS LIMITED",
+        supplier_pin=SUP,
+        buyer_pin=BUYER,
+        amount=Decimal(amount),
+        vat=Decimal(vat),
+    )
+
+
+def test_a_net_ledger_matches_a_gross_download_on_the_net_basis() -> None:
+    settings = Settings(buyer_pin=BUYER, basis="net")
+    [f] = match(
+        [cost("c1", "1000", ref="INV-42")], [vat_invoice("INV-42", "1160", "160")], settings
+    )
+    assert (f.status, f.supported, f.at_risk) == (Status.SUPPORTED, Decimal(1000), Decimal(0))
+    [g] = match([cost("c1", "1000")], [vat_invoice("A-1", "1160", "160")], settings)
+    assert (g.status, g.supported) == (Status.SUPPORTED, Decimal(1000))
+
+
+def test_on_the_gross_basis_the_cost_carries_its_vat() -> None:
+    settings = Settings(buyer_pin=BUYER, basis="gross")
+    c = Cost("c1", date(2026, 3, 10), "Mlima", SUP, "", Decimal(1000), vat=Decimal(160))
+    [f] = match([c], [vat_invoice("A-1", "1160", "160")], settings)
+    assert (f.status, f.supported) == (Status.SUPPORTED, Decimal(1000))
+
+
+def test_a_short_invoice_on_the_gross_basis_supports_in_the_costs_terms() -> None:
+    settings = Settings(buyer_pin=BUYER, basis="gross")
+    c = Cost("c1", date(2026, 3, 10), "Mlima", SUP, "INV-42", Decimal(1000), vat=Decimal(160))
+    [f] = match([c], [vat_invoice("INV-42", "960", "132")], settings)
+    assert (f.status, f.supported) == (Status.SUPPORTED, Decimal(800))
+
+
+def test_by_default_a_net_cost_does_not_match_a_gross_invoice_by_amount() -> None:
+    [f] = match([cost("c1", "1000")], [vat_invoice("A-1", "1160", "160")], SETTINGS)
+    assert f.status is Status.MISSING
+
+
+def test_an_unknown_basis_is_refused() -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="basis"):
+        Settings(buyer_pin=BUYER, basis="half")

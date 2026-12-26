@@ -91,3 +91,12 @@ def test_a_year_is_written_with_the_headers_ingest_reads(tmp_path: Path) -> None
         assert ",".join(rows[0]) == header
     with (tmp_path / "ledger.csv").open(newline="") as f:
         assert len(list(csv.DictReader(f))) == len(year.costs)
+
+
+def test_a_year_plants_instalments_paying_one_invoice() -> None:
+    year = generate(5)
+    settings = Settings(buyer_pin=year.buyer_pin, exempt={c: "x" for c in EXEMPT})
+    paid_by_many = [
+        f for f in match(year.costs, year.invoices, settings) if "other cost" in f.basis
+    ]
+    assert len(paid_by_many) >= 2

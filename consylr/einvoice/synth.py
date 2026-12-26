@@ -178,6 +178,7 @@ _KINDS = {
     "rounding": 3,
     "late": 6,
     "split": 6,
+    "instalments": 4,
     "misnamed": 6,
     "duplicate": 4,
     "credit_full": 3,
@@ -192,6 +193,7 @@ _KINDS = {
 #: costs are asked for.
 _EVERY = (
     "clean",
+    "instalments",
     "exempt",
     "wrong_buyer",
     "duplicate",
@@ -422,6 +424,22 @@ class _Builder:
             for p in pieces:
                 self.invoice(s, p, day - timedelta(days=rng.randint(0, 25)))
             self.cost(s, amount, day, S.SUPPORTED, amount)
+        elif kind == "instalments":
+            # One invoice, paid or booked as two or three costs of the supplier.
+            amount = self.amount(low=3000)
+            parts = rng.randint(2, 3)
+            cuts = sorted(rng.uniform(0.2, 0.8) for _ in range(parts - 1))
+            shares = [b - a for a, b in zip([0.0, *cuts], [*cuts, 1.0], strict=True)]
+            pieces = [(amount * Decimal(str(x))).quantize(CENT) for x in shares[:-1]]
+            pieces.append(amount - sum(pieces, ZERO))
+            # A piece must not be confused with any other planted amount either.
+            if any(w in self.used for p in pieces for w in range(int(p) - 3, int(p) + 4)):
+                self.plant("clean")
+                return
+            self.used.update(int(p) for p in pieces)
+            self.invoice(s, amount, before)
+            for p in pieces:
+                self.cost(s, p, day + timedelta(days=rng.randint(0, 30)), S.SUPPORTED, p)
         elif kind == "misnamed":
             named = [x for x in self.pool if x.issues and x.variants and x.category != "review"]
             s = rng.choice(named)
