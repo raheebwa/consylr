@@ -26,10 +26,10 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 from consylr import money
-from consylr.einvoice import authority, countries, ingest
-from consylr.einvoice.match import Settings
+from consylr.einvoice import authority, ingest
 from consylr.offline import no_network
 
 
@@ -43,6 +43,8 @@ class Result:
     exact: bool
     #: Predicted minus accepted. Negative means the engine under-predicted.
     miss: Decimal
+    #: For a case that could not be run: the exception's class and the file.
+    failed: str = ""
 
 
 def _digest(folder: Path) -> str:
@@ -59,30 +61,50 @@ def _guard(root: Path) -> None:
             raise Unsealed(f"the sealed set is inside a repository at {d}; move it out")
 
 
+def _which(folder: Path, spec: dict[str, Any]) -> str:
+    """Which file a case failed on, found again without keeping the error."""
+    mapping = spec.get("mapping", {})
+    for name, read in (("ledger", ingest.costs), ("einvoices", ingest.invoices)):
+        try:
+            read(folder / f"{name}.csv", mapping.get(name))
+        except Exception:  # noqa: BLE001  a sealed case must never surface its message
+            return name
+    return "case"
+
+
+def _run(folder: Path) -> Result:
+    digest = _digest(folder)
+    try:
+        spec: dict[str, Any] = json.loads((folder / "case.json").read_text(encoding="utf-8"))
+        truth = money.parse(spec["accepted_total"])
+    except Exception as e:  # noqa: BLE001  a sealed case must never surface its message
+        return Result(digest, False, Decimal(0), f"{type(e).__name__} in case")
+    try:
+        c = ingest.prepare(folder, spec)
+        predicted = authority.predict(c.costs, c.invoices, c.country, c.settings).accepted
+    except Exception as e:  # noqa: BLE001  a sealed case must never surface its message
+        # The message may quote a cell, a header or a supplier, so only the
+        # exception's class and the file it came from leave the harness.
+        return Result(digest, False, Decimal(0), f"{type(e).__name__} in {_which(folder, spec)}")
+    miss = predicted - truth
+    return Result(digest, abs(miss) < 1, miss)
+
+
 def evaluate(root: Path) -> list[Result]:
     _guard(root)
-    out = []
     with no_network():
-        for folder in sorted(p for p in root.iterdir() if (p / "case.json").exists()):
-            spec = json.loads((folder / "case.json").read_text(encoding="utf-8"))
-            country = countries.load(spec["country"])
-            mapping = spec.get("mapping", {})
-            costs = ingest.costs(folder / "ledger.csv", mapping.get("ledger"))
-            invoices = ingest.invoices(folder / "einvoices.csv", mapping.get("einvoices"))
-            settings = Settings(buyer_pin=spec["buyer_pin"], exempt=dict(country.exempt))
-            predicted = authority.predict(costs, invoices, country, settings).accepted
-            truth = money.parse(spec["accepted_total"])
-            miss = predicted - truth
-            out.append(Result(_digest(folder), abs(miss) < 1, miss))
-    return out
+        return [_run(p) for p in sorted(p for p in root.iterdir() if (p / "case.json").exists())]
 
 
 def render(results: Iterable[Result]) -> str:
     rows: Sequence[Result] = list(results)
     exact = sum(r.exact for r in rows)
     lines = [f"sealed cases: {exact} of {len(rows)} exact to the shilling"]
-    lines += [
-        f"  {r.case}  {'exact' if r.exact else 'missed by ' + money.canonical(r.miss)}"
-        for r in rows
-    ]
+    for r in rows:
+        if r.failed:
+            lines.append(f"  {r.case}  could not be run: {r.failed}")
+        else:
+            lines.append(
+                f"  {r.case}  {'exact' if r.exact else 'missed by ' + money.canonical(r.miss)}"
+            )
     return "\n".join(lines) + "\n"

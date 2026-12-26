@@ -17,6 +17,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -27,8 +28,9 @@ from consylr import money
 from consylr.einvoice import names
 from consylr.einvoice.authority import Prediction
 from consylr.einvoice.countries import Country
+from consylr.einvoice.ingest import unlinked_credits as ingest_unlinked
 from consylr.einvoice.match import Finding, Status
-from consylr.einvoice.records import Invoice, Payment, pin
+from consylr.einvoice.records import Invoice, Payment, pin, ref
 
 ZERO = Decimal(0)
 ASK = (Status.MISSING, Status.WRONG_BUYER)
@@ -132,14 +134,37 @@ def unclaimed(
     findings: Sequence[Finding], invoices: Sequence[Invoice], buyer_pin: str
 ) -> list[str]:
     """Invoices to this buyer that no cost claims: a missed deduction, or an
-    invoice issued to the wrong company."""
-    used = {n for f in findings for n in f.invoices}
+    invoice issued to the wrong company.
+
+    Keyed by supplier and number, because two suppliers both number from 1. A
+    finding names its invoices by number only, so a claimed number is taken to
+    be the cost's own supplier's where that supplier has it, and every
+    supplier's otherwise: an unclaimed invoice hidden is a smaller error than
+    one reported that a cost already relies on.
+    """
+    owners: dict[str, set[str]] = defaultdict(set)
+    for i in invoices:
+        if not i.is_credit:
+            owners[ref(i.number)].add(pin(i.supplier_pin))
+    used: set[tuple[str, str]] = set()
+    for f in findings:
+        own = pin(f.cost.supplier_pin)
+        for n in f.invoices:
+            key = ref(n)
+            pins = {own} if own in owners[key] else owners[key]
+            used.update((p, key) for p in pins)
     buyer = pin(buyer_pin)
     return [
         i.number
         for i in invoices
-        if not i.is_credit and pin(i.buyer_pin) == buyer and i.number not in used
+        if not i.is_credit
+        and pin(i.buyer_pin) == buyer
+        and (pin(i.supplier_pin), ref(i.number)) not in used
     ]
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-") or "supplier"
 
 
 def _finding_json(f: Finding) -> dict[str, object]:
@@ -201,8 +226,17 @@ def write(
                     ]
                 )
 
+    # A file name is a slug of the supplier's number: letters, digits and
+    # hyphens. A PIN with a slash in it, or a `..`, must not pick the path.
+    taken: set[str] = set()
     for key, text in letters(findings, country, company=company, buyer_pin=buyer_pin).items():
-        (folder / "letters" / f"{key}.md").write_text(text, encoding="utf-8")
+        name, n = _slug(key), 1
+        while name.casefold() in taken:
+            n += 1
+            name = f"{_slug(key)}-{n}"
+        taken.add(name.casefold())
+        (folder / "letters" / f"{name}.md").write_text(text, encoding="utf-8")
+    loose = ingest_unlinked(invoices)
 
     pack = {
         "country": country.code,
@@ -226,6 +260,7 @@ def write(
         },
         "caveats": list(country.caveats),
         "unclaimed_invoices": unclaimed(findings, invoices, buyer_pin),
+        "unlinked_credit_notes": loose,
         "unbooked_payments": [
             {
                 "id": p.id,
@@ -238,11 +273,27 @@ def write(
         "findings": [_finding_json(f) for f in findings],
     }
     (folder / "evidence.json").write_text(json.dumps(pack, indent=1) + "\n", encoding="utf-8")
-    (folder / "report.md").write_text(_markdown(s, country, company, prediction), encoding="utf-8")
+    noun = "credit note names" if loose == 1 else "credit notes name"
+    warning = (
+        [
+            (
+                f"**{loose} {noun} no original invoice** and reduce nothing, so the accepted "
+                "total may be high by their amount. Name the link column in the mapping as "
+                "credit_of."
+            )
+        ]
+        if loose
+        else []
+    )
+    (folder / "report.md").write_text(
+        _markdown(s, country, company, prediction, warning), encoding="utf-8"
+    )
     return s
 
 
-def _markdown(s: Summary, country: Country, company: str, p: Prediction | None) -> str:
+def _markdown(
+    s: Summary, country: Country, company: str, p: Prediction | None, warning: Sequence[str] = ()
+) -> str:
     c = country.currency
     predicted = (
         []
@@ -259,6 +310,7 @@ def _markdown(s: Summary, country: Country, company: str, p: Prediction | None) 
         [
             f"# {company}: expenses against {country.system}",
             "",
+            *[f"{w}\n" for w in warning],
             f"- Claimed: {c} {money.canonical(s.claimed)}",
             *predicted,
             f"- Accepted line by line: {c} {money.canonical(s.accepted)}",

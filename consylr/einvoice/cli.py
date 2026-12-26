@@ -23,45 +23,50 @@ import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from consylr import money
-from consylr.einvoice import authority, countries, ingest, payments, report, sealed
-from consylr.einvoice.match import Settings, match
+from consylr.einvoice import authority, ingest, payments, report, sealed
+from consylr.einvoice.countries import Country
+from consylr.einvoice.match import match
 from consylr.offline import no_network
 
 
-def run(folder: Path, out: Path) -> tuple[str, report.Summary, authority.Prediction]:
-    spec = json.loads((folder / "client.json").read_text(encoding="utf-8"))
-    country = countries.load(spec["country"])
-    mapping = spec.get("mapping", {})
-    costs = ingest.costs(folder / "ledger.csv", mapping.get("ledger"))
-    invoices = ingest.invoices(folder / "einvoices.csv", mapping.get("einvoices"))
-    paid = (
-        ingest.payments(folder / "payments.csv", mapping.get("payments"))
-        if (folder / "payments.csv").exists()
-        else []
-    )
-    exempt = {**country.exempt, **spec.get("exempt", {})}
-    settings = Settings(buyer_pin=spec["buyer_pin"], exempt=exempt)
-    findings = match(costs, invoices, settings)
-    prediction = authority.predict(costs, invoices, country, settings)
+def _spec(folder: Path) -> dict[str, Any]:
+    path = folder / "client.json"
+    try:
+        spec: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise ingest.LayoutError(
+            f"{path} is not valid JSON (line {e.lineno}, column {e.colno}); "
+            "it needs company, country and buyer_pin"
+        ) from e
+    return spec
+
+
+def run(folder: Path, out: Path) -> tuple[Country, report.Summary, authority.Prediction]:
+    spec = _spec(folder)
+    c = ingest.prepare(folder, spec)
+    findings = match(c.costs, c.invoices, c.settings)
+    prediction = authority.predict(c.costs, c.invoices, c.country, c.settings)
     inputs = {p.name: p.read_bytes() for p in sorted(folder.glob("*.csv"))}
     summary = report.write(
         findings,
-        country,
+        c.country,
         out,
         company=spec["company"],
         buyer_pin=spec["buyer_pin"],
         inputs=inputs,
-        invoices=invoices,
+        invoices=c.invoices,
         prediction=prediction,
-        unbooked=payments.unbooked(paid, costs, settings),
+        unbooked=payments.unbooked(c.payments, c.costs, c.settings),
     )
-    return country.currency, summary, prediction
+    return c.country, summary, prediction
 
 
 def _check(args: argparse.Namespace) -> int:
-    currency, s, p = run(Path(args.folder), Path(args.out))
+    country, s, p = run(Path(args.folder), Path(args.out))
+    currency = country.currency
     print(f"accepted (authority's method, {p.method}): {currency} {money.canonical(p.accepted)}")
     print(f"accepted (line by line): {currency} {money.canonical(s.accepted)}")
     print(f"not supported: {currency} {money.canonical(s.at_risk)}")
@@ -77,18 +82,44 @@ def _batch(args: argparse.Namespace) -> int:
     failed = 0
     for folder in sorted(p for p in root.iterdir() if (p / "client.json").exists()):
         try:
-            currency, s, p = run(folder, out / folder.name)
-        except (ingest.LayoutError, KeyError, ValueError) as e:
+            country, s, p = run(folder, out / folder.name)
+        except (ingest.LayoutError, KeyError, ValueError, UnicodeDecodeError) as e:
             failed += 1
             print(f"{folder.name}: {e}", file=sys.stderr)
             continue
+        # The headline columns all follow the authority's method, so they
+        # reconcile: claimed - accepted = not_accepted. The line-by-line view
+        # sits apart, named as such.
+        not_accepted = s.claimed - p.accepted
+        tax = not_accepted * country.income_tax_rate if country.disallows_income_tax else 0
         rows.append(
-            [folder.name, currency, money.canonical(s.claimed), money.canonical(p.accepted)]
-            + [money.canonical(s.at_risk), money.canonical(s.income_tax_at_risk)]
+            [
+                folder.name,
+                country.currency,
+                money.canonical(s.claimed),
+                money.canonical(p.accepted),
+                money.canonical(not_accepted),
+                money.canonical(tax),
+                money.canonical(s.accepted),
+                money.canonical(s.at_risk),
+                money.canonical(s.income_tax_at_risk),
+            ]
         )
     with (out / "portfolio.csv").open("w", newline="", encoding="utf-8") as h:
         w = csv.writer(h)
-        w.writerow(["client", "currency", "claimed", "accepted", "not_supported", "tax_at_risk"])
+        w.writerow(
+            [
+                "client",
+                "currency",
+                "claimed",
+                "accepted",
+                "not_accepted",
+                "tax_at_risk",
+                "accepted_line_by_line",
+                "not_supported_line_by_line",
+                "tax_at_risk_line_by_line",
+            ]
+        )
         w.writerows(rows)
     print(f"{len(rows)} clients run, {failed} refused; portfolio.csv in {out}")
     return 0 if not failed else 2
@@ -147,6 +178,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             code: int = args.fn(args)
     except (ingest.LayoutError, sealed.Unsealed, KeyError, FileNotFoundError) as e:
         print(f"consylr-einvoice: {e}", file=sys.stderr)
+        return 2
+    except UnicodeDecodeError:
+        print(
+            "consylr-einvoice: a file is in neither UTF-8 nor Windows-1252; "
+            "save it from the spreadsheet as CSV UTF-8",
+            file=sys.stderr,
+        )
         return 2
     return code
 

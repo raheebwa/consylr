@@ -113,3 +113,34 @@ def test_every_shipped_country_loads_and_names_its_sources() -> None:
 
 def test_the_rate_is_written_as_a_person_writes_it() -> None:
     assert report.s_rate(COUNTRY) == "30%"
+
+
+def test_a_letter_file_name_is_safe_whatever_the_pin(tmp_path: Path) -> None:
+    from dataclasses import replace as rep
+
+    bad = [
+        rep(f, cost=rep(f.cost, supplier_pin=p))
+        for f, p in zip(FINDINGS[1:3], ["P051/234X", "../Q9"])
+    ]
+    report.write(bad, COUNTRY, tmp_path, company="T", buyer_pin="B", inputs={})
+    names = sorted(p.name for p in (tmp_path / "letters").iterdir())
+    assert len(names) == 2
+    assert all(n.endswith(".md") and "/" not in n and ".." not in n for n in names)
+
+
+def test_an_unclaimed_invoice_is_keyed_by_supplier_and_number() -> None:
+    from consylr.einvoice.records import Invoice
+
+    a = Invoice("1", date(2026, 3, 1), "A", "TEST-SUP-0001", "B", Decimal(10))
+    b = Invoice("1", date(2026, 3, 1), "B", "TEST-SUP-0009", "B", Decimal(10))
+    claimed = Finding(FINDINGS[0].cost, Status.SUPPORTED, Decimal(1000), ("1",), "t")
+    assert report.unclaimed([claimed], [a, b], "B") == ["1"]
+
+
+def test_unlinked_credit_notes_are_warned_of(tmp_path: Path) -> None:
+    from consylr.einvoice.records import Invoice
+
+    cn = Invoice("CN", date(2026, 3, 1), "A", "P", "B", Decimal(10), credit_of="UNLINKED")
+    report.write(FINDINGS, COUNTRY, tmp_path, company="T", buyer_pin="B", inputs={}, invoices=[cn])
+    assert json.loads((tmp_path / "evidence.json").read_text())["unlinked_credit_notes"] == 1
+    assert "1 credit note" in (tmp_path / "report.md").read_text()

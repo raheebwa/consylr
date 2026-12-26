@@ -62,3 +62,34 @@ def test_a_bad_file_is_reported_not_a_traceback(
     (folder / "ledger.csv").write_text("id,date\nc1,2026-01-01\n")
     assert cli.main(["check", str(folder), "--out", str(tmp_path / "out")]) == 2
     assert "amount" in capsys.readouterr().err
+
+
+def test_the_portfolio_reconciles(tmp_path: Path) -> None:
+    import csv
+    from decimal import Decimal
+
+    client(tmp_path / "clients" / "a")
+    cli.main(["batch", str(tmp_path / "clients"), "--out", str(tmp_path / "out")])
+    [row] = list(csv.DictReader((tmp_path / "out" / "portfolio.csv").open()))
+    assert Decimal(row["claimed"]) - Decimal(row["accepted"]) == Decimal(row["not_accepted"])
+    assert "accepted_line_by_line" in row and "not_supported_line_by_line" in row
+
+
+def test_exempt_keys_in_client_json_are_folded(tmp_path: Path) -> None:
+    folder = client(tmp_path / "acme")
+    spec = json.loads((folder / "client.json").read_text())
+    spec["exempt"] = {"Staff Welfare": "test rule"}
+    (folder / "client.json").write_text(json.dumps(spec))
+    (folder / "ledger.csv").write_text(LEDGER + "c4,2026-03-13,Canteen,,,10.00,staff-welfare\n")
+    cli.main(["check", str(folder), "--out", str(tmp_path / "out")])
+    pack = json.loads((tmp_path / "out" / "evidence.json").read_text())
+    assert [f["status"] for f in pack["findings"] if f["cost"] == "c4"] == ["exempt"]
+
+
+def test_a_broken_client_json_is_reported_not_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = client(tmp_path / "acme")
+    (folder / "client.json").write_text("{not json")
+    assert cli.main(["check", str(folder), "--out", str(tmp_path / "out")]) == 2
+    assert "client.json" in capsys.readouterr().err

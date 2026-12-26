@@ -19,15 +19,20 @@ negative, as an accounting export writes it.
 from __future__ import annotations
 
 import csv
+import io
 import re
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from consylr import money
+from consylr.einvoice import countries
+from consylr.einvoice.countries import Country
+from consylr.einvoice.match import Settings
 from consylr.einvoice.records import Cost, Invoice, Payment
 
 
@@ -64,7 +69,16 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "vat": ("vat", "vat amount", "tax amount", "tax"),
     "category": ("category", "account", "expense category", "gl account"),
     "description": ("description", "narration", "details", "memo"),
-    "credit_of": ("credit of", "original invoice", "original invoice no", "reference invoice"),
+    "credit_of": (
+        "credit of",
+        "original invoice",
+        "original invoice no",
+        "original invoice number",
+        "reference invoice",
+        "relevant invoice number",
+        "orginvcno",
+        "oriinvoiceno",
+    ),
     "kind": ("type", "document type", "invoice type"),
     "payee": ("payee", "beneficiary", "paid to", "counterparty", "recipient"),
     "reference": ("reference", "payment reference", "narration ref"),
@@ -85,7 +99,9 @@ def _columns(
     required: tuple[str, ...],
     mapping: Mapping[str, str],
 ) -> dict[str, int]:
-    folded = {_fold(h): i for i, h in enumerate(header)}
+    folded: dict[str, int] = {}
+    for i, h in enumerate(header):
+        folded.setdefault(_fold(h), i)
     found: dict[str, int] = {}
     for field in wanted:
         if field in mapping:
@@ -93,10 +109,14 @@ def _columns(
                 raise LayoutError(f"the mapping names column {mapping[field]!r} for {field}")
             found[field] = header.index(mapping[field])
             continue
-        for alias in ALIASES[field]:
-            if alias in folded:
-                found[field] = folded[alias]
-                break
+        hits = [folded[a] for a in ALIASES[field] if a in folded]
+        if len(set(hits)) > 1:
+            names = " and ".join(repr(header[i]) for i in sorted(set(hits)))
+            raise LayoutError(
+                f"columns {names} could both be the {field}; name the right one in a mapping file"
+            )
+        if hits:
+            found[field] = hits[0]
     missing = [f for f in required if f not in found]
     if missing:
         raise LayoutError(
@@ -106,39 +126,106 @@ def _columns(
     return found
 
 
+def _text(path: Path) -> str:
+    """The file's text. UTF-8 first; an export from Excel on Windows is cp1252."""
+    raw = path.read_bytes()
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252")
+
+
 def _rows(
     path: Path, wanted: tuple[str, ...], required: tuple[str, ...], mapping: Mapping[str, str]
 ) -> Iterator[tuple[int, dict[str, str]]]:
-    with path.open(newline="", encoding="utf-8-sig") as handle:
-        reader = csv.reader(handle)
-        header = next(reader, None)
-        if header is None:
-            raise LayoutError(f"{path.name} is empty")
-        cols = _columns([h.strip() for h in header], wanted, required, mapping)
-        for number, row in enumerate(reader, start=2):
-            if not any(cell.strip() for cell in row):
-                continue
-            yield number, {f: (row[i].strip() if i < len(row) else "") for f, i in cols.items()}
+    text = _text(path)
+    first = text.split("\n", 1)[0]
+    # A semicolon export is what a comma-decimal locale writes.
+    delimiter = ";" if first.count(";") > first.count(",") else ","
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
+    header = next(reader, None)
+    if header is None:
+        raise LayoutError(f"{path.name} is empty")
+    cols = _columns([h.strip() for h in header], wanted, required, mapping)
+    for number, row in enumerate(reader, start=2):
+        if not any(cell.strip() for cell in row):
+            continue
+        yield number, {f: (row[i].strip() if i < len(row) else "") for f, i in cols.items()}
+
+
+_COMMA_DECIMAL = re.compile(r"^-?\(?[0-9.\s]*[0-9],[0-9]{2}\)?$")
+_DOT_DECIMAL = re.compile(r"^-?\(?[0-9,\s]*[0-9](\.[0-9]+)?\)?$")
 
 
 def amount(text: str) -> Decimal:
-    """An amount as an export writes it: separators, currency, brackets."""
-    cleaned = text.replace(",", "").replace(" ", "")
-    cleaned = re.sub(r"^(KES|KSH|UGX|USH|RWF|TZS|ZMW)", "", cleaned, flags=re.IGNORECASE)
+    """An amount as an export writes it: separators, currency, brackets.
+
+    `1,234.56` and `1.234,56` are both read; so is `12,50`, a comma with exactly
+    two digits after it and no dot after that. Anything else with both kinds of
+    separator is refused, not guessed: a misread separator changes an amount a
+    hundredfold, silently.
+    """
+    cleaned = re.sub(r"^(KES|KSH|UGX|USH|RWF|TZS|ZMW)", "", text.strip(), flags=re.IGNORECASE)
+    cleaned = cleaned.strip().replace("\u00a0", " ")
+    if not cleaned:
+        return Decimal(0)
+    if _COMMA_DECIMAL.match(cleaned):
+        cleaned = cleaned.replace(".", "").replace(" ", "").replace(",", ".")
+    elif _DOT_DECIMAL.match(cleaned):
+        cleaned = cleaned.replace(",", "").replace(" ", "")
+    else:
+        raise ValueError(f"{text!r} is not an amount this engine reads without guessing")
     negative = cleaned.startswith("(") and cleaned.endswith(")")
-    value = money.parse(cleaned.strip("()") or "0")
+    value = money.parse(cleaned.strip("()"))
+    if not value.is_finite():
+        raise ValueError(f"{text!r} is not an amount")
     return -value if negative else value
 
 
-def day(text: str) -> date:
-    """A date, ISO or day-first."""
-    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y/%m/%d", "%d/%m/%y"):
+_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y/%m/%d", "%d/%m/%y")
+
+
+def day(text: str, fmt: str | None = None) -> date:
+    """A date, ISO or day-first, or in the format the mapping names."""
+    for f in (fmt,) if fmt else _FORMATS:
         try:
-            parsed = time.strptime(text[:10] if fmt == "%Y-%m-%d" else text, fmt)
+            parsed = time.strptime(text[:10] if f == "%Y-%m-%d" else text, f)
             return date(parsed.tm_year, parsed.tm_mon, parsed.tm_mday)
         except ValueError:
             continue
     raise ValueError(f"{text!r} is not a date")
+
+
+_SLASHED = re.compile(r"^(\d{1,2})[/.-](\d{1,2})[/.-]\d{2,4}$")
+
+
+def _check_day_first(path: Path, values: list[str]) -> None:
+    """Refuse a month-first file rather than read it day-first.
+
+    `03/10/2026` is 3 October day-first and 10 March month-first, and nothing in
+    the cell says which. A second field above 12 settles it for the column.
+    """
+    for v in values:
+        m = _SLASHED.match(v)
+        if m and int(m.group(2)) > 12 >= int(m.group(1)):
+            raise LayoutError(
+                f"{path.name} writes dates month-first ({v!r}); set date_format in the mapping, "
+                'for example "%m/%d/%Y"'
+            )
+
+
+def _dates(
+    path: Path, rows: list[tuple[int, dict[str, str]]], mapping: Mapping[str, str]
+) -> str | None:
+    fmt = mapping.get("date_format")
+    if not fmt:
+        _check_day_first(path, [r["date"] for _, r in rows])
+    return fmt
+
+
+def category(text: str) -> str:
+    """A category as a rule key: `Bank Charges` and `bank-charges` are `bank_charges`."""
+    return re.sub(r"[\s-]+", "_", text.strip().casefold())
 
 
 T = TypeVar("T")
@@ -149,6 +236,20 @@ def _read(path: Path, row: int, field: str, parse: Callable[[str], T], text: str
         return parse(text)
     except (ValueError, ArithmeticError) as e:
         raise LayoutError(f"{path.name} row {row}: {field} {text!r} cannot be read") from e
+
+
+UNLINKED = "UNLINKED"
+
+
+def _read_dated(
+    path: Path,
+    wanted: tuple[str, ...],
+    required: tuple[str, ...],
+    mapping: Mapping[str, str],
+) -> tuple[list[tuple[int, dict[str, str]]], Callable[[str], date]]:
+    rows = list(_rows(path, wanted, required, mapping))
+    fmt = _dates(path, rows, mapping)
+    return rows, lambda text: day(text, fmt)
 
 
 def costs(path: Path, mapping: Mapping[str, str] | None = None) -> list[Cost]:
@@ -163,22 +264,21 @@ def costs(path: Path, mapping: Mapping[str, str] | None = None) -> list[Cost]:
         "category",
         "description",
     )
-    out = []
-    for n, r in _rows(path, wanted, ("id", "date", "supplier", "amount"), mapping or {}):
-        out.append(
-            Cost(
-                id=r["id"],
-                day=_read(path, n, "date", day, r["date"]),
-                supplier=r["supplier"],
-                supplier_pin=r.get("supplier_pin", ""),
-                invoice_ref=r.get("invoice_ref", ""),
-                amount=_read(path, n, "amount", amount, r["amount"]),
-                vat=_read(path, n, "vat", amount, r.get("vat", "")),
-                category=r.get("category", "").casefold(),
-                description=r.get("description", ""),
-            )
+    rows, when = _read_dated(path, wanted, ("id", "date", "supplier", "amount"), mapping or {})
+    return [
+        Cost(
+            id=r["id"],
+            day=_read(path, n, "date", when, r["date"]),
+            supplier=r["supplier"],
+            supplier_pin=r.get("supplier_pin", ""),
+            invoice_ref=r.get("invoice_ref", ""),
+            amount=_read(path, n, "amount", amount, r["amount"]),
+            vat=_read(path, n, "vat", amount, r.get("vat", "")),
+            category=category(r.get("category", "")),
+            description=r.get("description", ""),
         )
-    return out
+        for n, r in rows
+    ]
 
 
 def invoices(path: Path, mapping: Mapping[str, str] | None = None) -> list[Invoice]:
@@ -194,38 +294,81 @@ def invoices(path: Path, mapping: Mapping[str, str] | None = None) -> list[Invoi
         "kind",
     )
     required = ("invoice_number", "date", "supplier_pin", "amount")
+    rows, when = _read_dated(path, wanted, required, mapping or {})
     out = []
-    for n, r in _rows(path, wanted, required, mapping or {}):
+    for n, r in rows:
         value = _read(path, n, "amount", amount, r["amount"])
         credit_of = r.get("credit_of", "")
         is_credit = bool(credit_of) or r.get("kind", "").casefold() in _CREDIT_KINDS or value < 0
         out.append(
             Invoice(
                 number=r["invoice_number"],
-                day=_read(path, n, "date", day, r["date"]),
+                day=_read(path, n, "date", when, r["date"]),
                 supplier=r.get("supplier", ""),
                 supplier_pin=r["supplier_pin"],
                 buyer_pin=r.get("buyer_pin", ""),
                 amount=abs(value),
                 vat=abs(_read(path, n, "vat", amount, r.get("vat", ""))),
-                credit_of=(credit_of or "UNLINKED") if is_credit else "",
+                credit_of=(credit_of or UNLINKED) if is_credit else "",
             )
         )
     return out
+
+
+def unlinked_credits(invoices: Iterable[Invoice]) -> int:
+    """Credit notes whose original invoice the download did not name.
+
+    They reduce nothing, so the accepted total may be high by their amount. The
+    count is reported rather than hidden; a mapping naming the link column
+    fixes it.
+    """
+    return sum(1 for i in invoices if i.credit_of == UNLINKED)
 
 
 def payments(path: Path, mapping: Mapping[str, str] | None = None) -> list[Payment]:
     wanted = ("id", "date", "payee", "amount", "reference", "channel")
-    out = []
-    for n, r in _rows(path, wanted, ("id", "date", "payee", "amount"), mapping or {}):
-        out.append(
-            Payment(
-                id=r["id"],
-                day=_read(path, n, "date", day, r["date"]),
-                payee=r["payee"],
-                amount=_read(path, n, "amount", amount, r["amount"]),
-                reference=r.get("reference", ""),
-                channel=r.get("channel", "") or "bank",
-            )
+    rows, when = _read_dated(path, wanted, ("id", "date", "payee", "amount"), mapping or {})
+    return [
+        Payment(
+            id=r["id"],
+            day=_read(path, n, "date", when, r["date"]),
+            payee=r["payee"],
+            amount=_read(path, n, "amount", amount, r["amount"]),
+            reference=r.get("reference", ""),
+            channel=r.get("channel", "") or "bank",
         )
-    return out
+        for n, r in rows
+    ]
+
+
+@dataclass(frozen=True)
+class Client:
+    """Everything one run reads from a client or case folder, read one way."""
+
+    company: str
+    country: Country
+    costs: list[Cost]
+    invoices: list[Invoice]
+    payments: list[Payment]
+    settings: Settings
+
+
+def prepare(folder: Path, spec: Mapping[str, Any]) -> Client:
+    """Read a folder for a run. `consylr-einvoice check` and the sealed check
+    both come through here, so the two cannot read one folder two ways."""
+    country = countries.load(spec["country"])
+    mapping = spec.get("mapping", {})
+    exempt = {**country.exempt, **{category(k): v for k, v in spec.get("exempt", {}).items()}}
+    paid = (
+        payments(folder / "payments.csv", mapping.get("payments"))
+        if (folder / "payments.csv").exists()
+        else []
+    )
+    return Client(
+        company=spec.get("company", ""),
+        country=country,
+        costs=costs(folder / "ledger.csv", mapping.get("ledger")),
+        invoices=invoices(folder / "einvoices.csv", mapping.get("einvoices")),
+        payments=paid,
+        settings=Settings(buyer_pin=spec["buyer_pin"], exempt=exempt),
+    )

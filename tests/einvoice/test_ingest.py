@@ -92,3 +92,86 @@ def test_payments_read(tmp_path: Path) -> None:
     )
     [p] = ingest.payments(path)
     assert (p.id, p.channel, p.amount) == ("p1", "mpesa", Decimal(1000))
+
+
+@pytest.mark.parametrize(
+    ("written", "value"),
+    [
+        ("1.234,56", "1234.56"),
+        ("1 234,56", "1234.56"),
+        ("12,50", "12.50"),
+        ("1,234.56", "1234.56"),
+        ("1,234", "1234"),
+        ("KES 1,000.00", "1000.00"),
+    ],
+)
+def test_comma_and_dot_decimals_are_both_read(written: str, value: str) -> None:
+    assert ingest.amount(written) == Decimal(value)
+
+
+@pytest.mark.parametrize("written", ["NaN", "inf", "-Infinity", "1.234.567,8,9"])
+def test_a_non_amount_is_refused(written: str) -> None:
+    with pytest.raises(ValueError):
+        ingest.amount(written)
+
+
+def test_a_category_is_folded_to_a_rule_key(tmp_path: Path) -> None:
+    path = write(
+        tmp_path, "l.csv", "id,date,supplier,amount,category\nc1,2026-03-10,M,5,Bank Charges\n"
+    )
+    [c] = ingest.costs(path)
+    assert c.category == "bank_charges"
+
+
+def test_a_month_first_file_is_refused_and_names_date_format(tmp_path: Path) -> None:
+    path = write(
+        tmp_path,
+        "l.csv",
+        "id,date,supplier,amount\nc1,03/10/2026,M,5\nc2,03/25/2026,M,5\n",
+    )
+    with pytest.raises(ingest.LayoutError, match="date_format"):
+        ingest.costs(path)
+
+
+def test_a_date_format_in_the_mapping_reads_month_first(tmp_path: Path) -> None:
+    path = write(tmp_path, "l.csv", "id,date,supplier,amount\nc1,03/25/2026,M,5\n")
+    [c] = ingest.costs(path, mapping={"date_format": "%m/%d/%Y"})
+    assert c.day == date(2026, 3, 25)
+
+
+def test_a_semicolon_file_is_read(tmp_path: Path) -> None:
+    path = write(tmp_path, "l.csv", "id;date;supplier;amount\nc1;2026-03-10;M;1.234,56\n")
+    [c] = ingest.costs(path)
+    assert c.amount == Decimal("1234.56")
+
+
+def test_a_cp1252_file_is_read(tmp_path: Path) -> None:
+    path = tmp_path / "l.csv"
+    path.write_bytes("id,date,supplier,amount\nc1,2026-03-10,Caf\xe9 Ltd,5\n".encode("cp1252"))
+    [c] = ingest.costs(path)
+    assert c.supplier == "Café Ltd"
+
+
+def test_two_columns_for_one_field_are_refused_by_name(tmp_path: Path) -> None:
+    path = write(tmp_path, "l.csv", "id,date,supplier,amount,Total\nc1,2026-03-10,M,5,6\n")
+    with pytest.raises(ingest.LayoutError, match="amount.*Total|Total.*amount"):
+        ingest.costs(path)
+
+
+def test_unlinked_credit_notes_are_counted(tmp_path: Path) -> None:
+    path = write(
+        tmp_path,
+        "e.csv",
+        "invoice_number,date,supplier_pin,amount\nA,2026-03-10,P1,100\nCN,2026-03-11,P1,-40\n",
+    )
+    assert ingest.unlinked_credits(ingest.invoices(path)) == 1
+
+
+def test_a_credit_note_link_is_found_under_its_common_names(tmp_path: Path) -> None:
+    path = write(
+        tmp_path,
+        "e.csv",
+        "Invoice No,Date,Supplier PIN,Amount,Original Invoice Number\n"
+        "A1,2026-03-09,P1,1000,\nCN1,2026-03-20,P1,-400,A1\n",
+    )
+    assert [i.credit_of for i in ingest.invoices(path)] == ["", "A1"]

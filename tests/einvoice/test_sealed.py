@@ -62,3 +62,26 @@ def test_sealed_data_inside_a_repository_is_refused(tmp_path: Path) -> None:
     case(tmp_path / "s", "a", "1000.00")
     with pytest.raises(sealed.Unsealed, match="repository"):
         sealed.evaluate(tmp_path / "s")
+
+
+def test_a_case_that_cannot_be_read_leaks_nothing(tmp_path: Path) -> None:
+    d = case(tmp_path / "s", "a", "1000.00")
+    (d / "ledger.csv").write_text("id,date,supplier,amount\nc1,2026-03-10,Secret Ltd,SECRET 9\n")
+    [r] = sealed.evaluate(tmp_path / "s")
+    text = sealed.render([r])
+    assert not r.exact and "ledger" in text and "LayoutError" in text
+    assert "SECRET" not in text and "Secret" not in text
+
+
+def test_a_case_applies_its_exempt_overrides(tmp_path: Path) -> None:
+    d = case(tmp_path / "s", "a", "1250.00")
+    spec = json.loads((d / "case.json").read_text())
+    spec["exempt"] = {"special": "test"}
+    (d / "case.json").write_text(json.dumps(spec))
+    (d / "ledger.csv").write_text(
+        "id,date,supplier,supplier_pin,invoice_ref,amount,category\n"
+        "c1,2026-03-10,S,TEST-SUP-0001,INV-1,1000.00,\n"
+        "c2,2026-03-11,S,TEST-SUP-0001,,250.00,Special\n"
+    )
+    [r] = sealed.evaluate(tmp_path / "s")
+    assert r.exact
